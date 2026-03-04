@@ -1,0 +1,624 @@
+-- Garden Horizon Quest Panel (Fixed Claim + Refresh)
+-- Executor Script
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local RemoteEvents = game:GetService("ReplicatedStorage"):WaitForChild("RemoteEvents")
+local RequestQuests   = RemoteEvents:WaitForChild("RequestQuests")
+local UpdateQuests    = RemoteEvents:WaitForChild("UpdateQuests")
+local ClaimQuest      = RemoteEvents:WaitForChild("ClaimQuest")
+local PurchaseSingleRefresh = RemoteEvents:WaitForChild("PurchaseSingleRefresh")
+
+-- Remove old GUI if re-running
+local old = playerGui:FindFirstChild("QuestPanelGUI")
+if old then old:Destroy() end
+
+-- ============================================================
+-- COLORS
+-- ============================================================
+local C = {
+	BG          = Color3.fromRGB(24, 38, 20),
+	Panel       = Color3.fromRGB(34, 55, 28),
+	PanelLight  = Color3.fromRGB(44, 70, 36),
+	TabActive   = Color3.fromRGB(80, 140, 55),
+	TabInactive = Color3.fromRGB(44, 70, 36),
+	AccentGold  = Color3.fromRGB(210, 170, 70),
+	AccentBrown = Color3.fromRGB(120, 80, 40),
+	BarBG       = Color3.fromRGB(20, 32, 16),
+	BarFill     = Color3.fromRGB(90, 180, 60),
+	BarComplete = Color3.fromRGB(210, 170, 70),
+	TextMain    = Color3.fromRGB(230, 220, 185),
+	TextSub     = Color3.fromRGB(160, 155, 120),
+	TextDark    = Color3.fromRGB(30, 50, 20),
+	ClaimBtn    = Color3.fromRGB(90, 180, 60),
+	ClaimBtnH   = Color3.fromRGB(110, 210, 75),
+	ClaimedBtn  = Color3.fromRGB(60, 100, 40),
+	Border      = Color3.fromRGB(65, 110, 45),
+	OpenBtn     = Color3.fromRGB(70, 130, 45),
+	OpenBtnH    = Color3.fromRGB(90, 160, 60),
+	RefreshBtn  = Color3.fromRGB(160, 120, 40),
+	RefreshBtnH = Color3.fromRGB(200, 155, 55),
+	OverlayBG   = Color3.fromRGB(15, 25, 10),
+}
+
+-- ============================================================
+-- UTILITY
+-- ============================================================
+local function Create(class, props)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do obj[k] = v end
+	return obj
+end
+
+local function AddCorner(parent, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 8)
+	c.Parent = parent
+end
+
+local function AddStroke(parent, color, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color = color or C.Border
+	s.Thickness = thickness or 1.5
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+end
+
+local function Tween(obj, props, t, style, dir)
+	TweenService:Create(obj,
+		TweenInfo.new(t or 0.2, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out),
+		props
+	):Play()
+end
+
+local function FormatNumber(n)
+	if n >= 1000000 then return string.format("%.1fM", n/1000000)
+	elseif n >= 1000 then return string.format("%.1fK", n/1000)
+	end
+	return tostring(n)
+end
+
+-- ============================================================
+-- PARSE DATA
+-- ============================================================
+local function ParseQuestData(raw)
+	local result = {Daily = {}, Weekly = {}}
+	for _, tab in ipairs({"Daily", "Weekly"}) do
+		local section = raw[tab]
+		if section and section.Active then
+			local keys = {}
+			for k in pairs(section.Active) do table.insert(keys, k) end
+			table.sort(keys, function(a, b) return tonumber(a) < tonumber(b) end)
+			for _, k in ipairs(keys) do
+				local q = section.Active[k]
+				q._slotKey = k  -- store slot key for FireServer
+				q._resetCount = (section.ResetCounts and section.ResetCounts[k]) or 0
+				table.insert(result[tab], q)
+			end
+		end
+	end
+	return result
+end
+
+-- ============================================================
+-- BUILD GUI
+-- ============================================================
+local screenGui = Create("ScreenGui", {
+	Name = "QuestPanelGUI",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = playerGui,
+})
+
+local Backdrop = Create("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ZIndex = 10,
+	Visible = false,
+	Parent = screenGui,
+})
+
+local Panel = Create("Frame", {
+	Name = "QuestPanel",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.new(0, 540, 0, 600),
+	BackgroundColor3 = C.BG,
+	BorderSizePixel = 0,
+	ZIndex = 11,
+	Visible = false,
+	Parent = screenGui,
+})
+AddCorner(Panel, 14)
+AddStroke(Panel, C.Border, 2)
+
+-- Top bar
+local TopBar = Create("Frame", {
+	Size = UDim2.new(1, 0, 0, 52),
+	BackgroundColor3 = C.Panel,
+	BorderSizePixel = 0,
+	ZIndex = 12,
+	Parent = Panel,
+})
+AddCorner(TopBar, 14)
+Create("Frame", {
+	Size = UDim2.new(1, 0, 0.5, 0),
+	Position = UDim2.fromScale(0, 0.5),
+	BackgroundColor3 = C.Panel,
+	BorderSizePixel = 0,
+	ZIndex = 12,
+	Parent = TopBar,
+})
+Create("TextLabel", {
+	Size = UDim2.new(1, -50, 1, 0),
+	Position = UDim2.new(0, 16, 0, 0),
+	BackgroundTransparency = 1,
+	Text = "🌿  Quests",
+	TextColor3 = C.AccentGold,
+	TextSize = 22,
+	Font = Enum.Font.GothamBold,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 13,
+	Parent = TopBar,
+})
+local CloseBtn = Create("TextButton", {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -10, 0.5, 0),
+	Size = UDim2.new(0, 32, 0, 32),
+	BackgroundColor3 = C.AccentBrown,
+	Text = "✕",
+	TextColor3 = C.TextMain,
+	TextSize = 16,
+	Font = Enum.Font.GothamBold,
+	ZIndex = 13,
+	Parent = TopBar,
+})
+AddCorner(CloseBtn, 8)
+
+-- Tab bar
+local TabBar = Create("Frame", {
+	Position = UDim2.new(0, 10, 0, 58),
+	Size = UDim2.new(1, -20, 0, 38),
+	BackgroundColor3 = C.BarBG,
+	BorderSizePixel = 0,
+	ZIndex = 12,
+	Parent = Panel,
+})
+AddCorner(TabBar, 10)
+Create("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Padding = UDim.new(0, 4),
+	Parent = TabBar,
+})
+Create("UIPadding", {
+	PaddingLeft = UDim.new(0,4), PaddingRight = UDim.new(0,4),
+	PaddingTop = UDim.new(0,4), PaddingBottom = UDim.new(0,4),
+	Parent = TabBar,
+})
+
+local function MakeTab(name, order)
+	local btn = Create("TextButton", {
+		Size = UDim2.new(0.5, -4, 1, 0),
+		BackgroundColor3 = C.TabInactive,
+		Text = name,
+		TextColor3 = C.TextSub,
+		TextSize = 15,
+		Font = Enum.Font.GothamBold,
+		ZIndex = 13,
+		LayoutOrder = order,
+		Parent = TabBar,
+	})
+	AddCorner(btn, 7)
+	return btn
+end
+
+local DailyTab  = MakeTab("☀️  Daily", 1)
+local WeeklyTab = MakeTab("📅  Weekly", 2)
+
+local TimerLabel = Create("TextLabel", {
+	Position = UDim2.new(0, 10, 0, 100),
+	Size = UDim2.new(1, -20, 0, 22),
+	BackgroundTransparency = 1,
+	Text = "Resets in: --:--:--",
+	TextColor3 = C.TextSub,
+	TextSize = 13,
+	Font = Enum.Font.Gotham,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	ZIndex = 12,
+	Parent = Panel,
+})
+
+local ScrollFrame = Create("ScrollingFrame", {
+	Position = UDim2.new(0, 10, 0, 126),
+	Size = UDim2.new(1, -20, 1, -136),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 4,
+	ScrollBarImageColor3 = C.Border,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ZIndex = 12,
+	Parent = Panel,
+})
+Create("UIListLayout", {
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Padding = UDim.new(0, 8),
+	Parent = ScrollFrame,
+})
+Create("UIPadding", {
+	PaddingTop = UDim.new(0,4), PaddingBottom = UDim.new(0,4),
+	Parent = ScrollFrame,
+})
+
+-- ============================================================
+-- QUEST CARD  (with Claim + Refresh)
+-- ============================================================
+local function MakeQuestCard(q, index, tabName)
+	local progress   = q.Progress or 0
+	local goal       = q.Goal or 1
+	local claimed    = q.Claimed or false
+	local slotKey    = q._slotKey or tostring(index)
+	local resetCount = q._resetCount or 0
+	local pct        = math.clamp(progress / goal, 0, 1)
+	local complete   = pct >= 1
+	local refreshCost = 50000 * (resetCount + 1)
+
+	-- Card height: taller when refresh button is shown (claimed quests)
+	local cardHeight = claimed and 110 or 90
+
+	local card = Create("Frame", {
+		Size = UDim2.new(1, 0, 0, cardHeight),
+		BackgroundColor3 = C.PanelLight,
+		BorderSizePixel = 0,
+		LayoutOrder = index,
+		ZIndex = 13,
+		Parent = ScrollFrame,
+	})
+	AddCorner(card, 10)
+	AddStroke(card, complete and C.AccentGold or C.Border, complete and 2 or 1)
+
+	local desc = q.Description or "Quest"
+
+	Create("TextLabel", {
+		Position = UDim2.new(0, 12, 0, 10),
+		Size = UDim2.new(1, -130, 0, 20),
+		BackgroundTransparency = 1,
+		Text = desc,
+		TextColor3 = complete and C.AccentGold or C.TextMain,
+		TextSize = 14,
+		Font = Enum.Font.GothamBold,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 14,
+		Parent = card,
+	})
+
+	local rewardText = ""
+	if q.RewardType == "Shillings" then
+		rewardText = "💰 " .. FormatNumber(q.RewardAmount) .. " Shillings"
+	elseif q.RewardType == "SeedPack" then
+		rewardText = "🌱 x" .. tostring(q.RewardAmount) .. " " .. (q.RewardItem or "Seed Pack")
+	end
+
+	Create("TextLabel", {
+		Position = UDim2.new(0, 12, 0, 32),
+		Size = UDim2.new(1, -130, 0, 16),
+		BackgroundTransparency = 1,
+		Text = rewardText,
+		TextColor3 = C.TextSub,
+		TextSize = 12,
+		Font = Enum.Font.Gotham,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 14,
+		Parent = card,
+	})
+
+	-- Progress bar
+	local barBG = Create("Frame", {
+		Position = UDim2.new(0, 12, 0, 56),
+		Size = UDim2.new(1, -130, 0, 10),
+		BackgroundColor3 = C.BarBG,
+		BorderSizePixel = 0,
+		ZIndex = 14,
+		Parent = card,
+	})
+	AddCorner(barBG, 5)
+	AddCorner(Create("Frame", {
+		Size = UDim2.new(pct, 0, 1, 0),
+		BackgroundColor3 = complete and C.BarComplete or C.BarFill,
+		BorderSizePixel = 0,
+		ZIndex = 15,
+		Parent = barBG,
+	}), 5)
+
+	Create("TextLabel", {
+		Position = UDim2.new(0, 12, 0, 70),
+		Size = UDim2.new(1, -130, 0, 14),
+		BackgroundTransparency = 1,
+		Text = tostring(math.min(progress, goal)) .. " / " .. tostring(goal),
+		TextColor3 = C.TextSub,
+		TextSize = 11,
+		Font = Enum.Font.Gotham,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 14,
+		Parent = card,
+	})
+
+	-- Refresh button (only for CLAIMED quests)
+	if claimed then
+		local refreshBtn = Create("TextButton", {
+			Position = UDim2.new(0, 12, 0, 88),
+			Size = UDim2.new(0, 160, 0, 18),
+			BackgroundColor3 = C.RefreshBtn,
+			Text = "🔄 Refresh  💰 " .. FormatNumber(refreshCost),
+			TextColor3 = C.TextMain,
+			TextSize = 11,
+			Font = Enum.Font.GothamBold,
+			ZIndex = 14,
+			Parent = card,
+		})
+		AddCorner(refreshBtn, 5)
+
+		-- Confirm overlay
+		local confirmOverlay = Create("Frame", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = C.OverlayBG,
+			BackgroundTransparency = 0.1,
+			BorderSizePixel = 0,
+			ZIndex = 20,
+			Visible = false,
+			Parent = card,
+		})
+		AddCorner(confirmOverlay, 10)
+
+		Create("TextLabel", {
+			Position = UDim2.new(0, 0, 0, 10),
+			Size = UDim2.new(1, 0, 0, 20),
+			BackgroundTransparency = 1,
+			Text = "Refresh for 💰 " .. FormatNumber(refreshCost) .. " Shillings?",
+			TextColor3 = C.AccentGold,
+			TextSize = 13,
+			Font = Enum.Font.GothamBold,
+			ZIndex = 21,
+			Parent = confirmOverlay,
+		})
+
+		local confirmYes = Create("TextButton", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.3, 0, 0, 38),
+			Size = UDim2.new(0, 100, 0, 28),
+			BackgroundColor3 = C.RefreshBtnH,
+			Text = "✓ Confirm",
+			TextColor3 = C.TextDark,
+			TextSize = 13,
+			Font = Enum.Font.GothamBold,
+			ZIndex = 21,
+			Parent = confirmOverlay,
+		})
+		AddCorner(confirmYes, 6)
+
+		local confirmNo = Create("TextButton", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.7, 0, 0, 38),
+			Size = UDim2.new(0, 100, 0, 28),
+			BackgroundColor3 = C.AccentBrown,
+			Text = "✕ Cancel",
+			TextColor3 = C.TextMain,
+			TextSize = 13,
+			Font = Enum.Font.GothamBold,
+			ZIndex = 21,
+			Parent = confirmOverlay,
+		})
+		AddCorner(confirmNo, 6)
+
+		refreshBtn.MouseButton1Click:Connect(function()
+			confirmOverlay.Visible = true
+		end)
+		confirmNo.MouseButton1Click:Connect(function()
+			confirmOverlay.Visible = false
+		end)
+		confirmYes.MouseButton1Click:Connect(function()
+			PurchaseSingleRefresh:FireServer(tabName, slotKey)
+			confirmOverlay.Visible = false
+		end)
+
+		refreshBtn.MouseEnter:Connect(function()
+			Tween(refreshBtn, {BackgroundColor3 = C.RefreshBtnH}, 0.15)
+		end)
+		refreshBtn.MouseLeave:Connect(function()
+			Tween(refreshBtn, {BackgroundColor3 = C.RefreshBtn}, 0.15)
+		end)
+	end
+
+	-- Claim / status button (right side)
+	local btnText      = claimed and "✓ Claimed" or (complete and "Claim!" or "In Progress")
+	local btnColor     = claimed and C.ClaimedBtn or (complete and C.ClaimBtn or C.TabInactive)
+	local btnTextColor = claimed and C.TextSub or (complete and C.TextDark or C.TextSub)
+
+	local claimBtn = Create("TextButton", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -10, 0, 10),
+		Size = UDim2.new(0, 108, 0, 62),
+		BackgroundColor3 = btnColor,
+		Text = btnText,
+		TextColor3 = btnTextColor,
+		TextSize = 13,
+		Font = Enum.Font.GothamBold,
+		AutoButtonColor = false,
+		ZIndex = 14,
+		Parent = card,
+	})
+	AddCorner(claimBtn, 8)
+
+	if complete and not claimed then
+		-- Pulse
+		task.spawn(function()
+			while claimBtn and claimBtn.Parent do
+				Tween(claimBtn, {BackgroundColor3 = C.ClaimBtnH}, 0.6, Enum.EasingStyle.Sine)
+				task.wait(0.6)
+				Tween(claimBtn, {BackgroundColor3 = C.ClaimBtn}, 0.6, Enum.EasingStyle.Sine)
+				task.wait(0.6)
+			end
+		end)
+		claimBtn.MouseButton1Click:Connect(function()
+			-- CORRECT args: tabName (string), slotKey (string)
+			ClaimQuest:FireServer(tabName, slotKey)
+			claimBtn.Text = "✓ Claimed"
+			claimBtn.BackgroundColor3 = C.ClaimedBtn
+			claimBtn.TextColor3 = C.TextSub
+		end)
+	end
+end
+
+-- ============================================================
+-- STATE + RENDER
+-- ============================================================
+local currentTab = "Daily"
+local parsedQuests = {Daily = {}, Weekly = {}}
+
+local function ClearCards()
+	for _, c in ipairs(ScrollFrame:GetChildren()) do
+		if c:IsA("Frame") or c:IsA("TextLabel") then c:Destroy() end
+	end
+end
+
+local function RenderQuests()
+	ClearCards()
+	local list = parsedQuests[currentTab] or {}
+	if #list == 0 then
+		Create("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 60),
+			BackgroundTransparency = 1,
+			Text = "No quests available.",
+			TextColor3 = C.TextSub,
+			TextSize = 14,
+			Font = Enum.Font.Gotham,
+			ZIndex = 13,
+			Parent = ScrollFrame,
+		})
+		return
+	end
+	for i, q in ipairs(list) do
+		MakeQuestCard(q, i, currentTab)
+	end
+end
+
+local function SetTab(tab)
+	currentTab = tab
+	if tab == "Daily" then
+		Tween(DailyTab,  {BackgroundColor3 = C.TabActive},   0.15)
+		DailyTab.TextColor3 = C.TextMain
+		Tween(WeeklyTab, {BackgroundColor3 = C.TabInactive}, 0.15)
+		WeeklyTab.TextColor3 = C.TextSub
+	else
+		Tween(WeeklyTab, {BackgroundColor3 = C.TabActive},   0.15)
+		WeeklyTab.TextColor3 = C.TextMain
+		Tween(DailyTab,  {BackgroundColor3 = C.TabInactive}, 0.15)
+		DailyTab.TextColor3 = C.TextSub
+	end
+	RenderQuests()
+end
+
+-- ============================================================
+-- OPEN / CLOSE
+-- ============================================================
+local panelOpen = false
+
+local function OpenPanel()
+	panelOpen = true
+	Backdrop.Visible = true
+	Panel.Visible = true
+	Panel.Position = UDim2.fromScale(0.5, 0.45)
+	Panel.BackgroundTransparency = 1
+	Tween(Panel, {Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 0}, 0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	Tween(Backdrop, {BackgroundTransparency = 0.5}, 0.2)
+	SetTab(currentTab)
+	RequestQuests:FireServer()
+end
+
+local function ClosePanel()
+	panelOpen = false
+	Tween(Panel, {Position = UDim2.fromScale(0.5, 0.45), BackgroundTransparency = 1}, 0.2)
+	Tween(Backdrop, {BackgroundTransparency = 1}, 0.2)
+	task.delay(0.22, function()
+		Panel.Visible = false
+		Backdrop.Visible = false
+	end)
+end
+
+CloseBtn.MouseButton1Click:Connect(ClosePanel)
+Backdrop.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then ClosePanel() end
+end)
+DailyTab.MouseButton1Click:Connect(function()  SetTab("Daily")  end)
+WeeklyTab.MouseButton1Click:Connect(function() SetTab("Weekly") end)
+
+-- ============================================================
+-- HUD BUTTON
+-- ============================================================
+task.spawn(function()
+	local hud = playerGui:WaitForChild("Hud_UI", 10)
+	if not hud then return end
+	local sideButtons = hud:WaitForChild("SideButtons", 5)
+	if not sideButtons then return end
+
+	local old2 = sideButtons:FindFirstChild("QuestOpenBtn")
+	if old2 then old2:Destroy() end
+
+	local openBtn = Create("TextButton", {
+		Name = "QuestOpenBtn",
+		Size = UDim2.new(0, 50, 0, 50),
+		BackgroundColor3 = C.OpenBtn,
+		Text = "🌿",
+		TextSize = 24,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		ZIndex = 5,
+		Parent = sideButtons,
+	})
+	AddCorner(openBtn, 12)
+	AddStroke(openBtn, C.AccentGold, 2)
+
+	openBtn.MouseEnter:Connect(function() Tween(openBtn, {BackgroundColor3 = C.OpenBtnH}, 0.15) end)
+	openBtn.MouseLeave:Connect(function() Tween(openBtn, {BackgroundColor3 = C.OpenBtn},  0.15) end)
+	openBtn.MouseButton1Click:Connect(function()
+		if panelOpen then ClosePanel() else OpenPanel() end
+	end)
+end)
+
+-- ============================================================
+-- RECEIVE QUEST DATA
+-- ============================================================
+UpdateQuests.OnClientEvent:Connect(function(data)
+	if data then
+		parsedQuests = ParseQuestData(data)
+	end
+	if panelOpen then RenderQuests() end
+end)
+
+-- ============================================================
+-- TIMER
+-- ============================================================
+RunService.Heartbeat:Connect(function()
+	if not panelOpen then return end
+	local t = math.floor(workspace:GetServerTimeNow())
+	if currentTab == "Daily" then
+		local r = (math.floor(t / 86400) + 1) * 86400 - t
+		TimerLabel.Text = string.format("Resets in: %02d:%02d:%02d", math.floor(r/3600), math.floor(r%3600/60), r%60)
+	else
+		local r = (math.floor((t-345600)/604800)+1)*604800+345600-t
+		TimerLabel.Text = string.format("Resets in: %dd %dh", math.floor(r/86400), math.floor(r%86400/3600))
+	end
+end)
+
+-- Load
+task.wait(1)
+RequestQuests:FireServer()
+print("✅ Quest Panel loaded!")
